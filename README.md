@@ -15,7 +15,7 @@ Omitting `--mode` always selects `isolated`. The packaged [agent skill](skills/c
 | Mode                 | Best for                                     | Command                                                  | Guarantees & limits                                                                                 |
 | -------------------- | -------------------------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | `isolated` (default) | Parallel tasks, lane headers, CI, unattended | `cdp-browser-mcp mcp --agent <id>`                       | Dedicated Chrome profile, shared login, per-agent tab leases, domain-filtered headers and downloads |
-| `extension`          | Routine work in signed-in daily Chrome tabs  | `cdp-browser-mcp mcp --mode extension --state-dir <dir>` | One-time extension + scope consent, shared backend, per-client page claims; no per-session Allow    |
+| `extension`          | Signed-in daily Chrome with per-tab headers  | `cdp-browser-mcp mcp --mode extension --state-dir <dir>` | One-time extension + scope consent, shared backend, per-client page claims; no per-session Allow    |
 | `attach`             | One-off attended sessions in everyday Chrome | `cdp-browser-mcp mcp --mode attach --channel stable`     | Human enables remote debugging and clicks Allow per connection; no leases or isolation              |
 
 ## Install
@@ -33,7 +33,7 @@ curl -fsSL https://raw.githubusercontent.com/Tsutomu-miku/cdp-browser-mcp/main/s
 Pin a specific release tag and install under a user-writable prefix:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Tsutomu-miku/cdp-browser-mcp/main/scripts/install.sh -o install.sh && VERSION=v0.4.2 NPM_CONFIG_PREFIX="$HOME/.local" sh install.sh
+curl -fsSL https://raw.githubusercontent.com/Tsutomu-miku/cdp-browser-mcp/main/scripts/install.sh -o install.sh && VERSION=v0.5.0 NPM_CONFIG_PREFIX="$HOME/.local" sh install.sh
 export PATH="$HOME/.local/bin:$PATH"
 cdp-browser-mcp --version
 ```
@@ -194,6 +194,8 @@ Reuse your everyday signed-in Chrome tabs across MCP sessions without enabling C
 
 ### Extension behavior & limits
 
+From 0.5.0, use `extension_set_headers` with an explicit `pageId`, nonempty `domains` and non-secret `headers` to test a route in an existing signed-in tab. The indicator stays visible until cleanup. Use `extension_clear_headers` or release the page when done. See [examples and coverage](docs/extension.md#custom-request-headers-for-one-daily-tab-050). After a backend reset, list pages again and check the tab before reapplying headers. Only `list_pages` retries once. Page actions are never replayed.
+
 - **Shared backend & page claims:** MCP initialization never touches Chrome. Clients share one native host and official backend; call `list_pages`, pass explicit `pageId`, and call `extension_release_page` (or disconnect) to release a tab without closing it.
 - **Core page toolset:** exposes page selection, snapshots, screenshots, clicks/drag/hover/fill/keys, evaluation, navigation, dialogs, and page-scoped network/console tools — not tab creation/closing, cookie export, file uploads, downloads, emulation, or browser-wide tracing/Lighthouse.
 - **Browser UI & human consent:** Chrome's debugger infobar may still appear; there is no silent flag or policy override. Only the local extension popup changes consent.
@@ -227,7 +229,7 @@ For one-off attended sessions using official `chrome-devtools-mcp --autoConnect`
 ## Security & isolation boundaries
 
 - **Isolated mode:** cookies and same-origin storage are intentionally shared across agents; tab ownership prevents accidental interference among trusted agents rather than acting as an adversarial sandbox. **SharedWorker is disabled and ServiceWorker registration is rejected** before page scripts run so background traffic cannot bypass per-tab headers; sites requiring offline caches or push workers may not work. Lane headers apply only to HTTP(S) requests matching `headerDomains` (WebSocket and WebTransport traffic are outside this guarantee).
-- **Daily Chrome (`extension` and `attach`):** exposes your signed-in daily profile and provides no account/tenant boundary, lane headers, or download isolation. Origin filtering in extension mode helps coordinate trusted local agents, not act as a network firewall or security sandbox; native tools run with the user's permissions and return page content to the calling MCP client.
+- **Daily Chrome (`extension` and `attach`):** exposes your signed-in daily profile and provides no account/tenant boundary or download isolation. Only extension mode offers daily per-page request headers. Origin filtering in extension mode helps coordinate trusted local agents, not act as a network firewall or security sandbox; native tools run with the user's permissions and return page content to the calling MCP client.
 
 ## Documentation
 

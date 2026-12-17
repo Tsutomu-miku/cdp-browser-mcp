@@ -1,6 +1,6 @@
 {
   "name": "cdp-browser-mcp",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -60,7 +60,7 @@
     "check": "npm run build && npm run typecheck && npm run lint && npm run arch && npm run test:quality && npm run test:install && npm run test:attach && npm run test:extension && npm run evals && npm run format:check",
     "test:install": "node --test test/install.test.mjs",
     "test:attach": "node --import tsx --test test/attach.test.ts",
-    "test:extension": "node --import tsx --test test/extension-contract.test.ts test/extension-routing.test.ts",
+    "test:extension": "node --import tsx --test test/extension-*.test.ts",
     "test:extension:e2e": "node --import tsx test/extension.e2e.ts"
   },
   "author": {

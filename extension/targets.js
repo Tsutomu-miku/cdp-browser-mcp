@@ -1,3 +1,4 @@
+import { detachDebugger } from "./debugger.js";
 import { accessPolicy, permitted } from "./access.js";
 
 // Chrome enumerates tabs that its debugger may still refuse to attach to.
@@ -8,13 +9,13 @@ const restrictedTargets = new Set([
   "Cannot access a chrome-extension:// URL of different extension",
   "The extensions gallery cannot be scripted.",
   "The New Tab Page cannot be scripted.",
-  "This page cannot be scripted due to an ExtensionsSettings policy.",
 ]);
 
 /** Chrome debugger targets projected as CDP tab/page targets for Puppeteer. */
 export class Targets {
-  constructor(api, emit) {
+  constructor(api, emit, headers) {
     this.api = api;
+    this.headers = headers;
     this.emit = emit;
   }
   async state() {
@@ -35,17 +36,23 @@ export class Targets {
       canAccessOpener: false,
     };
   }
+  async onUpdated() {
+    const state = await this.state();
+    if (state.discover || state.autoAttach) await this.refresh();
+  }
   async refresh() {
     const state = await this.state();
     const policy = await accessPolicy(this.api);
     const tabs = await this.api.tabs.query({});
     const debugTargets = await this.api.debugger.getTargets();
+    const pages = new Map(
+      debugTargets.filter((d) => d.type === "page").map((d) => [d.tabId, d]),
+    );
     const visible = new Set();
     for (const tab of tabs) {
-      if (tab.incognito || !permitted(tab.url, policy)) continue;
-      const debug = debugTargets.find(
-        (d) => d.tabId === tab.id && d.type === "page",
-      );
+      if (tab.discarded || tab.incognito || !permitted(tab.url, policy))
+        continue;
+      const debug = pages.get(tab.id);
       if (!debug) continue; // A tab can be between documents, without a page target.
       const key = String(tab.id);
       visible.add(key);
@@ -82,24 +89,39 @@ export class Targets {
         await this.remove(state, key, attached);
       }
     await this.save(state);
-    if (state.autoAttach)
-      for (const target of Object.values(state.targets))
-        await this.attach(target, state);
+    if (state.autoAttach) await this.attachAll(state);
     return state;
+  }
+  async attachAll(state) {
+    const failures = [];
+    for (const target of Object.values(state.targets)) {
+      const failure = await this.attach(target, state);
+      if (failure && !restrictedTargets.has(failure.message)) {
+        console.warn(
+          "CDP Browser MCP: skipping unavailable tab",
+          target.tabId,
+          failure.message,
+        );
+        failures.push(failure);
+      }
+    }
+    if (failures.length && !Object.keys(state.targets).length)
+      throw new AggregateError(
+        failures,
+        "Chrome could not attach to any approved tab. Check debugger access and managed extension policies. Cause: " +
+          failures[0].message,
+      );
   }
   async attach(target, state) {
     if (target.pageSession) return;
     try {
       await this.api.debugger.attach({ tabId: target.tabId }, "1.3");
     } catch (error) {
-      if (restrictedTargets.has(error.message)) {
-        await this.remove(state, String(target.tabId), false);
-        await this.save(state);
-        return;
-      }
-      throw Error(
-        `Chrome extension debugger attach failed. Check the extension and managed debugger policy; extension mode does not need Remote Debugging or Allow. Cause: ${error.message}`,
-      );
+      // This debugger attach concerns just this tab. Remove its discovery
+      // record (including the emitted target) and continue with healthy tabs.
+      await this.remove(state, String(target.tabId), false);
+      await this.save(state);
+      return error;
     }
     const epoch = crypto.randomUUID();
     target.tabSession = `tab:${epoch}`;
@@ -115,8 +137,9 @@ export class Targets {
     });
   }
   async detach(target, physical = true) {
+    this.headers?.detached(target.tabId);
     if (physical && target.pageSession)
-      await this.api.debugger.detach({ tabId: target.tabId });
+      await detachDebugger(this.api, target.tabId);
     if (target.pageSession)
       this.emit({
         method: "Target.detachedFromTarget",

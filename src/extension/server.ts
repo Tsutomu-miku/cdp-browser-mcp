@@ -10,11 +10,11 @@ import { RelayClient } from "./client.js";
 export async function serveExtension(directory: string) {
   const relay = new RelayClient(directory);
   const server = new Server(
-    { name: "cdp-browser-mcp-extension", version: "0.4.2" },
+    { name: "cdp-browser-mcp-extension", version: "0.5.0" },
     {
       capabilities: { tools: {} },
       instructions:
-        "Daily Chrome extension. Use list_pages and explicit pageId. Use type_text with submitKey for a focused search field, and includeSnapshot on actions only when you need another element. Only human-approved origins are visible. One MCP client claims each page until release/disconnect. No lane headers, account/download isolation, tab creation/closing or browser-wide diagnostics. Stop access in the extension popup.",
+        "Daily Chrome extension. Use list_pages and explicit pageId. Use type_text with submitKey for a focused search field, and includeSnapshot on actions only when you need another element. Only human-approved origins are visible. One MCP client claims each page until release/disconnect. Use extension_set_headers with pageId, domains and non-secret headers, then extension_clear_headers or extension_release_page. Re-list and inspect after errors. No account/download isolation, tab creation/closing or browser-wide diagnostics. Stop access in the extension popup.",
     },
   );
   server.setRequestHandler(ListToolsRequestSchema, () =>

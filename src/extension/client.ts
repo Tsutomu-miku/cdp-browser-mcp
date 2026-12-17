@@ -7,6 +7,7 @@ export class RelayClient {
   private starting?: Promise<WebSocket>;
   private nextId = 0;
   private stopped = false;
+  private rediscover = false;
   private pending = new Map<
     number,
     {
@@ -17,7 +18,8 @@ export class RelayClient {
   >();
   constructor(readonly directory: string) {}
   private connect() {
-    this.starting ??= (async () => {
+    if (this.starting) return this.starting;
+    const opening = (async () => {
       if (this.stopped) throw Error("Extension MCP session ended");
       const { endpoint, token } = await readRelay(this.directory);
       // EOF can arrive while discovery is awaiting filesystem I/O.
@@ -28,7 +30,15 @@ export class RelayClient {
         maxPayload: 32 * 1024 * 1024,
       });
       this.peer = peer;
+      const disconnected = (error: Error) => {
+        if (this.peer !== peer) return;
+        this.peer = undefined;
+        this.starting = undefined;
+        this.rediscover = true;
+        this.reject(error);
+      };
       peer.on("message", (bytes) => {
+        if (this.peer !== peer) return;
         try {
           const message = JSON.parse(String(bytes));
           const pending = this.pending.get(message.id);
@@ -39,14 +49,14 @@ export class RelayClient {
           else pending.resolve(message.result);
         } catch (error) {
           peer.close(1002, "Invalid relay response");
-          this.reject(error as Error);
+          disconnected(error as Error);
         }
       });
-      peer.on("error", (error) => this.reject(error));
+      peer.on("error", disconnected);
       peer.once("close", () =>
-        this.reject(
+        disconnected(
           Error(
-            "Extension relay disconnected; action outcome may be unknown. Restart this MCP session; do not replay mutations blindly.",
+            "Extension relay disconnected; action outcome may be unknown. Call list_pages again and inspect state before continuing; do not replay mutations blindly.",
           ),
         ),
       );
@@ -56,7 +66,11 @@ export class RelayClient {
       });
       return peer;
     })();
-    return this.starting;
+    this.starting = opening;
+    void opening.catch(() => {
+      if (this.starting === opening) this.starting = undefined;
+    });
+    return opening;
   }
   private reject(error: Error) {
     for (const pending of this.pending.values()) {
@@ -75,8 +89,13 @@ export class RelayClient {
     signal?.throwIfAborted();
     if (this.stopped || peer.readyState !== WebSocket.OPEN)
       throw Error(
-        "Extension relay is not connected; restart this MCP session after fixing setup, changing consent or restarting Chrome",
+        "Extension relay is not connected; call list_pages after the extension reconnects",
       );
+    const listing =
+      method === "tools/call" &&
+      (params as { name: string }).name === "list_pages";
+    if (this.rediscover && method === "tools/call" && !listing)
+      throw Error("Relay changed. Call list_pages before using page IDs.");
     const id = ++this.nextId;
     return await new Promise<any>((resolve, reject) => {
       const cleanup = () => {
@@ -107,6 +126,7 @@ export class RelayClient {
       this.pending.set(id, {
         resolve: (value) => {
           cleanup();
+          if (listing && !value.isError) this.rediscover = false;
           resolve(value);
         },
         reject: fail,

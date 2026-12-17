@@ -34,7 +34,10 @@ function chromeFixture() {
         },
       },
     },
-    tabs: { query: async () => tabs },
+    tabs: {
+      query: async () => tabs,
+      get: async (id: number) => tabs.find((tab) => tab.id === id),
+    },
     debugger: {
       getTargets: async () =>
         tabs.map((tab) => ({
@@ -339,6 +342,14 @@ test("leaving approved origins detaches and hides a daily tab without closing it
     params: { autoAttach: true, flatten: true },
   });
   f.tabs[0].url = "https://bank.example/";
+  await assert.rejects(
+    f.command({
+      method: "Runtime.evaluate",
+      sessionId: f.session.bridge.targets["1"].pageSession,
+    }),
+    /no longer approved/,
+  );
+  assert.ok(!f.sent.some((command) => command.method === "Runtime.evaluate"));
   const result = await f.command({ method: "Target.getTargets" });
   assert.equal(
     result.targetInfos.some((target: any) => target.targetId === "target-1"),
@@ -349,4 +360,108 @@ test("leaving approved origins detaches and hides a daily tab without closing it
     f.sent.some((command) => /close|remove/i.test(command.method ?? "")),
     false,
   );
+});
+
+test("ordinary commands never scan all tabs, and idle or discarded targets stay out of discovery", async () => {
+  const f = chromeFixture();
+  let scans = 0;
+  f.api.tabs.query = async () => {
+    scans++;
+    return f.tabs;
+  };
+  Object.assign(f.tabs[0], { discarded: true });
+  await f.router.targets.onUpdated();
+  assert.equal(scans, 0);
+  await f.command({
+    method: "Target.setAutoAttach",
+    params: { autoAttach: true, flatten: true },
+  });
+  assert.deepEqual(Object.keys(f.session.bridge.targets), ["2"]);
+  assert.equal(
+    f.sent.some((entry) => entry.attach?.tabId === 1),
+    false,
+  );
+  const before = scans;
+  for (const method of ["Page.enable", "Network.enable", "Runtime.evaluate"]) {
+    await f.command({
+      method,
+      sessionId: f.session.bridge.targets["2"].pageSession,
+    });
+  }
+  assert.equal(scans, before);
+  Object.assign(f.tabs[0], { discarded: false });
+  await f.router.targets.onUpdated();
+  assert.ok(f.session.bridge.targets["1"].pageSession);
+});
+
+test("a single unexpected debugger refusal does not hide healthy pages", async () => {
+  const f = chromeFixture();
+  const attach = f.api.debugger.attach;
+  f.api.debugger.attach = async (target: { tabId: number }) => {
+    if (target.tabId === 1) throw Error("Another debugger is already attached");
+    await attach(target);
+  };
+  await f.command({
+    method: "Target.setAutoAttach",
+    params: { autoAttach: true, flatten: true },
+  });
+  assert.deepEqual(Object.keys(f.session.bridge.targets), ["2"]);
+  assert.ok(f.session.bridge.targets["2"].pageSession);
+  await assert.rejects(
+    f.command({
+      method: "Fetch.enable",
+      sessionId: f.session.bridge.targets["2"].pageSession,
+    }),
+    /Unavailable/,
+  );
+});
+
+test("policy or debugger failures on every approved tab are not an empty discovery", async () => {
+  const f = chromeFixture();
+  const attach = f.api.debugger.attach;
+  f.api.debugger.attach = async () => {
+    throw Error(
+      "This page cannot be scripted due to an ExtensionsSettings policy.",
+    );
+  };
+  await assert.rejects(
+    f.command({
+      method: "Target.setAutoAttach",
+      params: { autoAttach: true, flatten: true },
+    }),
+    /any approved tab.*managed extension policies.*ExtensionsSettings/,
+  );
+  assert.deepEqual(f.session.bridge.targets, {});
+  f.api.debugger.attach = async () => {
+    throw Error("Another debugger is attached");
+  };
+  await assert.rejects(
+    f.command({ method: "Target.getTargets" }),
+    /any approved tab.*Another debugger/,
+  );
+  f.local.access.origins = [];
+  assert.deepEqual(
+    (await f.command({ method: "Target.getTargets" })).targetInfos,
+    [],
+  );
+  f.api.debugger.attach = attach;
+  f.local.access.origins = ["https://example.com"];
+  assert.equal(
+    (await f.command({ method: "Target.getTargets" })).targetInfos.length,
+    4,
+  );
+});
+
+test("reset accepts a detached tab even if another debugger still owns the target", async () => {
+  const f = chromeFixture();
+  await f.command({
+    method: "Target.setAutoAttach",
+    params: { autoAttach: true, flatten: true },
+  });
+  f.api.debugger.detach = async () => {
+    throw Error("Debugger is not attached to the tab with id: 1.");
+  };
+  // The same error for a different tab cannot prove cleanup of tab 2.
+  await assert.rejects(f.router.targets.reset(), /Could not detach/);
+  assert.deepEqual(Object.keys(f.session.bridge.targets), ["2"]);
 });

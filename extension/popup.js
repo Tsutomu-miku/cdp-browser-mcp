@@ -60,7 +60,7 @@ form.addEventListener("submit", async (event) => {
     origins.defaultValue = approvedOrigins.join("\n");
     origins.value = origins.defaultValue;
     showAccessState(access);
-    showFeedback("Reconnect any open MCP sessions to apply changes.");
+    showFeedback("Call list_pages again to refresh open MCP sessions.");
   } catch (error) {
     showFeedback(error.message, true);
     field.focus();

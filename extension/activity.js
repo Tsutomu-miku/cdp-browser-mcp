@@ -3,6 +3,9 @@ import { accessPolicy, permitted } from "./access.js";
 const WORLD = "CDP Browser MCP activity";
 const POST_ACTION_MS = 3000;
 const ACTIVE_LIMIT_MS = 95_000;
+// After Chrome cancels debugging we can no longer issue a final DOM removal.
+// Renew only while the same header rule and renderer remain attached.
+const HEADER_TTL_MS = 3600;
 
 // Serialized into an isolated world. No page content or request headers are read.
 function render(presentation) {
@@ -41,7 +44,7 @@ function render(presentation) {
       display: flex;
       align-items: center;
       gap: 5px;
-      max-width: min(240px, 100vw);
+      max-width: min(480px, 100vw);
       min-height: 22px;
       padding: 0 7px 0 6px;
       overflow: hidden;
@@ -52,6 +55,7 @@ function render(presentation) {
       color: light-dark(#111827, #f4f4f5);
       font: 500 12px/1.3 system-ui, sans-serif;
     }
+    b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: inherit; }
     span::before {
       content: "";
       flex: 0 0 5px;
@@ -61,8 +65,10 @@ function render(presentation) {
     }
   `);
   shadow.adoptedStyleSheets = [sheet];
-  const status = document.createElement("span");
-  shadow.append(status);
+  const bar = document.createElement("span");
+  const status = document.createElement("b");
+  bar.append(status);
+  shadow.append(bar);
   document.documentElement.append(host);
 
   let timer;
@@ -105,26 +111,38 @@ export class PageActivity {
           result.exceptionDetails.exception?.description ??
             result.exceptionDetails.text,
         );
+      return true;
     } catch (error) {
-      // A committed navigation or Chrome detachment already removed the old document's UI.
+      // A destroyed context or detached debugger can no longer receive renewals.
       if (
-        !/Cannot find context|Execution context was destroyed|Debugger is not attached|No tab with id|Target closed/i.test(
+        !/Cannot find context|Execution context was destroyed|Debugger is not attached|No tab with (?:given )?id|Target closed/i.test(
           error.message,
         )
       )
         throw error;
+      return false;
     }
   }
 
-  async update(tabId, label) {
+  headers(tabId, label) {
+    const update =
+      label === undefined ? this.clear(tabId) : this.update(tabId, label, true);
+    void update.catch((error) =>
+      console.error("CDP Browser MCP: header indicator", error),
+    );
+  }
+
+  async update(tabId, label, pinned = false) {
     const previous = this.pages.get(tabId);
+    if (previous?.pinned && !pinned) return;
     if (label === undefined) {
       if (!previous) return;
       previous.endsAt = performance.now() + POST_ACTION_MS;
       if (previous.renderer) await this.display(tabId, previous);
       return;
     }
-    const current = { label, renderer: previous?.renderer };
+    clearTimeout(previous?.renewal);
+    const current = { label, pinned, renderer: previous?.renderer };
     this.pages.set(tabId, current);
     if (!current.renderer) await this.paint(tabId, current);
     else await this.display(tabId, current);
@@ -141,11 +159,19 @@ export class PageActivity {
       return;
     }
     const { contextId, origin } = current.renderer;
-    await this.evaluate(tabId, contextId, {
+    const live = await this.evaluate(tabId, contextId, {
       label: current.label,
-      duration,
+      duration: current.pinned ? HEADER_TTL_MS : duration,
       origin,
     });
+    if (live && current.pinned && this.pages.get(tabId) === current) {
+      current.renewal = setTimeout(() => {
+        if (this.pages.get(tabId) === current)
+          void this.display(tabId, current).catch((error) =>
+            console.error("CDP Browser MCP: header indicator renewal", error),
+          );
+      }, HEADER_TTL_MS / 3);
+    }
   }
 
   async paint(tabId, current) {
@@ -185,18 +211,20 @@ export class PageActivity {
   async navigated(tabId) {
     const previous = this.pages.get(tabId);
     if (!previous) return;
+    clearTimeout(previous.renewal);
     const { label, endsAt } = previous;
     if (endsAt !== undefined && endsAt <= performance.now()) {
       this.pages.delete(tabId);
       return;
     }
-    const current = { label, endsAt };
+    const current = { label, endsAt, pinned: previous.pinned };
     this.pages.set(tabId, current);
     await this.paint(tabId, current);
   }
 
   async clear(tabId) {
     const current = this.pages.get(tabId);
+    clearTimeout(current?.renewal);
     this.pages.delete(tabId);
     if (current?.renderer)
       await this.evaluate(tabId, current.renderer.contextId, null);
