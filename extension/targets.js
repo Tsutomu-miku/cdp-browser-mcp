@@ -8,7 +8,6 @@ const restrictedTargets = new Set([
   "Cannot access a chrome-extension:// URL of different extension",
   "The extensions gallery cannot be scripted.",
   "The New Tab Page cannot be scripted.",
-  "This page cannot be scripted due to an ExtensionsSettings policy.",
 ]);
 
 /** Chrome debugger targets projected as CDP tab/page targets for Puppeteer. */
@@ -89,10 +88,21 @@ export class Targets {
         await this.remove(state, key, attached);
       }
     await this.save(state);
-    if (state.autoAttach)
-      for (const target of Object.values(state.targets))
-        await this.attach(target, state);
+    if (state.autoAttach) await this.attachAll(state);
     return state;
+  }
+  async attachAll(state) {
+    const failures = [];
+    for (const target of Object.values(state.targets)) {
+      const failure = await this.attach(target, state);
+      if (failure) failures.push(failure);
+    }
+    if (failures.length && !Object.keys(state.targets).length)
+      throw new AggregateError(
+        failures,
+        "Chrome could not attach to any approved tab. Check debugger access and managed extension policies. Cause: " +
+          failures[0].message,
+      );
   }
   async attach(target, state) {
     if (target.pageSession) return;
@@ -101,14 +111,15 @@ export class Targets {
     } catch (error) {
       // This debugger attach concerns just this tab. Remove its discovery
       // record (including the emitted target) and continue with healthy tabs.
-      if (!restrictedTargets.has(error.message))
-        console.warn(
-          "CDP Browser MCP: skipping unavailable tab",
-          target.tabId,
-          error.message,
-        );
       await this.remove(state, String(target.tabId), false);
-      return this.save(state);
+      await this.save(state);
+      if (restrictedTargets.has(error.message)) return;
+      console.warn(
+        "CDP Browser MCP: skipping unavailable tab",
+        target.tabId,
+        error.message,
+      );
+      return error;
     }
     const epoch = crypto.randomUUID();
     target.tabSession = `tab:${epoch}`;

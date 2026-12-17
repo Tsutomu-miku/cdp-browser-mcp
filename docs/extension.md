@@ -23,7 +23,7 @@ cdp-browser-mcp-extension-setup prepare --output "$HOME/.local/share/cdp-browser
 - Keep this directory at the same path so the unpacked extension ID stays stable.
 - To upgrade later, pause or disable the extension first; this installer does not auto-update.
 
-For an in-place upgrade, install the new GitHub Release tarball using the existing npm prefix. Copy the new package's `extension/` files into the already-loaded extension directory, then reload the extension in `chrome://extensions` and reconnect the MCP client. Keeping both paths preserves the extension ID, saved website settings, and the Native Messaging launcher.
+For an in-place upgrade, install the new GitHub Release tarball using the existing npm prefix. Copy the new package's `extension/` files into the already-loaded extension directory, then reload the extension in `chrome://extensions` and reconnect the MCP client. Keeping both paths preserves the extension ID, saved website settings, and the Native Messaging launcher. A 0.4.x extension cannot acknowledge 0.5.0 header or reset commands. If a control acknowledgement times out, verify both versions and reload the unpacked extension.
 
 ### 2. Load the extension in Chrome
 
@@ -115,7 +115,7 @@ MCP initialization does not touch Chrome. Tool discovery connects to the running
 3. Only future requests change. Reload the same tab if appropriate and verify the outgoing request with `list_network_requests` and `get_network_request` before submitting anything. Setting a rule replaces the previous rule for this page. Other tabs, including those on the same origin, remain independent.
 4. In cleanup call `extension_clear_headers` with `{"pageId":7}` to keep the claim or `extension_release_page` to remove the rule and release the tab. Leaving the approved scope, closing or detaching the tab, client disconnect, Pause, consent changes and backend reset also end interception. Re-check the page after any interruption.
 
-Use non-secret custom values only. The bottom-right indicator stays visible while the rule is active and shows the client and up to two non-sensitive fields plus an extra count. Header values may be visible on screen, in diagnostics and to the receiving server. Never use authentication material. Identity, routing and hop-by-hop fields such as `Cookie`, `Authorization`, `Host`, `Connection`, `Content-Length`, `Transfer-Encoding`, `Upgrade`, `Sec-*` and `Proxy-*` are refused.
+Use non-secret custom values only. The bottom-right indicator stays visible while the rule is active and shows the client and up to two non-sensitive fields plus an extra count. If Chrome detaches before the extension can remove the indicator, it expires on the page without further debugger access. Header values may be visible on screen, in diagnostics and to the receiving server. Never use authentication material. Identity, routing and hop-by-hop fields such as `Cookie`, `Authorization`, `Host`, `Connection`, `Content-Length`, `Transfer-Encoding`, `Upgrade`, `Sec-*` and `Proxy-*` are refused.
 
 The allowlist requires at least one exact hostname or subdomain wildcard. `*.example.com` excludes the apex. Bare `*`, ports, paths and schemes are invalid. Each intercepted HTTP(S) request, including each redirect hop, loses any existing copies of the configured keys before injection. A destination must match both the hostname allowlist and the popup's website scope. Hidden origins take precedence.
 

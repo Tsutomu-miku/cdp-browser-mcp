@@ -3,6 +3,9 @@ import { accessPolicy, permitted } from "./access.js";
 const WORLD = "CDP Browser MCP activity";
 const POST_ACTION_MS = 3000;
 const ACTIVE_LIMIT_MS = 95_000;
+// After Chrome cancels debugging we can no longer issue a final DOM removal.
+// Renew only while the same header rule and renderer remain attached.
+const HEADER_TTL_MS = 3600;
 
 // Serialized into an isolated world. No page content or request headers are read.
 function render(presentation) {
@@ -78,7 +81,7 @@ function render(presentation) {
     if (status.textContent !== label) status.textContent = label;
     if (!host.matches(":popover-open")) host.showPopover();
     clearTimeout(timer);
-    if (duration !== null) timer = setTimeout(remove, duration);
+    timer = setTimeout(remove, duration);
   };
   globalThis[key] = { remove, update };
   update(presentation);
@@ -108,14 +111,16 @@ export class PageActivity {
           result.exceptionDetails.exception?.description ??
             result.exceptionDetails.text,
         );
+      return true;
     } catch (error) {
-      // A committed navigation or Chrome detachment already removed the old document's UI.
+      // A destroyed context or detached debugger can no longer receive renewals.
       if (
-        !/Cannot find context|Execution context was destroyed|Debugger is not attached|No tab with id|Target closed/i.test(
+        !/Cannot find context|Execution context was destroyed|Debugger is not attached|No tab with (?:given )?id|Target closed/i.test(
           error.message,
         )
       )
         throw error;
+      return false;
     }
   }
 
@@ -136,6 +141,7 @@ export class PageActivity {
       if (previous.renderer) await this.display(tabId, previous);
       return;
     }
+    clearTimeout(previous?.renewal);
     const current = { label, pinned, renderer: previous?.renderer };
     this.pages.set(tabId, current);
     if (!current.renderer) await this.paint(tabId, current);
@@ -153,11 +159,19 @@ export class PageActivity {
       return;
     }
     const { contextId, origin } = current.renderer;
-    await this.evaluate(tabId, contextId, {
+    const live = await this.evaluate(tabId, contextId, {
       label: current.label,
-      duration: current.pinned ? null : duration,
+      duration: current.pinned ? HEADER_TTL_MS : duration,
       origin,
     });
+    if (live && current.pinned && this.pages.get(tabId) === current) {
+      current.renewal = setTimeout(() => {
+        if (this.pages.get(tabId) === current)
+          void this.display(tabId, current).catch((error) =>
+            console.error("CDP Browser MCP: header indicator renewal", error),
+          );
+      }, HEADER_TTL_MS / 3);
+    }
   }
 
   async paint(tabId, current) {
@@ -197,6 +211,7 @@ export class PageActivity {
   async navigated(tabId) {
     const previous = this.pages.get(tabId);
     if (!previous) return;
+    clearTimeout(previous.renewal);
     const { label, endsAt } = previous;
     if (endsAt !== undefined && endsAt <= performance.now()) {
       this.pages.delete(tabId);
@@ -209,6 +224,7 @@ export class PageActivity {
 
   async clear(tabId) {
     const current = this.pages.get(tabId);
+    clearTimeout(current?.renewal);
     this.pages.delete(tabId);
     if (current?.renderer)
       await this.evaluate(tabId, current.renderer.contextId, null);

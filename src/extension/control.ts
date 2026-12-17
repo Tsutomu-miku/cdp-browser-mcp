@@ -60,7 +60,12 @@ export class ExtensionControl {
       await new Promise<void>((resolve, reject) => {
         this.pending.set(id, { resolve, reject });
         timer = setTimeout(
-          () => reject(Error("Extension control acknowledgement timed out")),
+          () =>
+            reject(
+              Error(
+                "Extension control acknowledgement timed out. Verify that the native host and unpacked extension are from the same release, then reload the extension in chrome://extensions.",
+              ),
+            ),
           5000,
         );
         this.channel.send({ ...command, id });

@@ -415,3 +415,39 @@ test("a single unexpected debugger refusal does not hide healthy pages", async (
     /Unavailable/,
   );
 });
+
+test("policy or debugger failures on every approved tab are not an empty discovery", async () => {
+  const f = chromeFixture();
+  const attach = f.api.debugger.attach;
+  f.api.debugger.attach = async () => {
+    throw Error(
+      "This page cannot be scripted due to an ExtensionsSettings policy.",
+    );
+  };
+  await assert.rejects(
+    f.command({
+      method: "Target.setAutoAttach",
+      params: { autoAttach: true, flatten: true },
+    }),
+    /any approved tab.*managed extension policies.*ExtensionsSettings/,
+  );
+  assert.deepEqual(f.session.bridge.targets, {});
+  f.api.debugger.attach = async () => {
+    throw Error("Another debugger is attached");
+  };
+  await assert.rejects(
+    f.command({ method: "Target.getTargets" }),
+    /any approved tab.*Another debugger/,
+  );
+  f.local.access.origins = [];
+  assert.deepEqual(
+    (await f.command({ method: "Target.getTargets" })).targetInfos,
+    [],
+  );
+  f.api.debugger.attach = attach;
+  f.local.access.origins = ["https://example.com"];
+  assert.equal(
+    (await f.command({ method: "Target.getTargets" })).targetInfos.length,
+    4,
+  );
+});

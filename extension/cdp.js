@@ -66,10 +66,8 @@ export class ExtensionCdp {
       state.autoAttach = params.autoAttach && matches("tab", params.filter);
       state.filter = params.filter;
       await this.targets.save(state);
-      for (const t of all) {
-        if (state.autoAttach) await this.targets.attach(t, state);
-        else await this.targets.detach(t);
-      }
+      if (state.autoAttach) await this.targets.attachAll(state);
+      else for (const t of all) await this.targets.detach(t);
       await this.targets.save(state);
       return { result: {} };
     }

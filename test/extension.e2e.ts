@@ -585,11 +585,32 @@ try {
     .filter({ hasText: "Access enabled" })
     .waitFor();
   await delay(1500);
-  assert.match(
-    JSON.stringify(await call(0, "list_pages")),
-    /Extension synthetic signed-in page/,
-  );
+  const resumed = await call(0, "list_pages");
+  assert.match(JSON.stringify(resumed), /Extension synthetic signed-in page/);
   await probe(page, "/probe/resumed");
+
+  // The debugger can go away before the worker can remove the page overlay.
+  pageId = Number(
+    (resumed.content as any[])[0].text.match(/(?:^|\n)(\d+):/)?.[1],
+  );
+  await page.bringToFront();
+  await setHeaders(0);
+  await activityBadge.waitFor({ state: "visible", timeout: 2000 });
+  await delay(4200);
+  assert.ok(
+    await activityBadge.isVisible(),
+    "An active rule renews its indicator",
+  );
+  await worker.evaluate(async () => {
+    const api = (globalThis as any).chrome;
+    const [active] = await api.tabs.query({
+      active: true,
+      currentWindow: true,
+    });
+    await api.debugger.detach({ tabId: active.id });
+  });
+  await probe(page, "/probe/after-debugger-detach");
+  await activityBadge.waitFor({ state: "detached", timeout: 5500 });
   assert.equal(page.isClosed(), false);
   assert.equal(new URL(page.url()).origin, base);
   assert.equal(
@@ -611,6 +632,7 @@ try {
         sharedHost: true,
         backendRecovery: true,
         tabHeaders: true,
+        indicatorExpiresOnDetach: true,
         redirectStripped: true,
         nativeReconnect: true,
         popupConsentAndPause: true,
