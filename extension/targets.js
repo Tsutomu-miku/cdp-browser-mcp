@@ -95,7 +95,14 @@ export class Targets {
     const failures = [];
     for (const target of Object.values(state.targets)) {
       const failure = await this.attach(target, state);
-      if (failure) failures.push(failure);
+      if (failure && !restrictedTargets.has(failure.message)) {
+        console.warn(
+          "CDP Browser MCP: skipping unavailable tab",
+          target.tabId,
+          failure.message,
+        );
+        failures.push(failure);
+      }
     }
     if (failures.length && !Object.keys(state.targets).length)
       throw new AggregateError(
@@ -113,12 +120,6 @@ export class Targets {
       // record (including the emitted target) and continue with healthy tabs.
       await this.remove(state, String(target.tabId), false);
       await this.save(state);
-      if (restrictedTargets.has(error.message)) return;
-      console.warn(
-        "CDP Browser MCP: skipping unavailable tab",
-        target.tabId,
-        error.message,
-      );
       return error;
     }
     const epoch = crypto.randomUUID();
