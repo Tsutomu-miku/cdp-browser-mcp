@@ -41,7 +41,7 @@ function render(presentation) {
       display: flex;
       align-items: center;
       gap: 5px;
-      max-width: min(240px, 100vw);
+      max-width: min(480px, 100vw);
       min-height: 22px;
       padding: 0 7px 0 6px;
       overflow: hidden;
@@ -52,6 +52,7 @@ function render(presentation) {
       color: light-dark(#111827, #f4f4f5);
       font: 500 12px/1.3 system-ui, sans-serif;
     }
+    b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: inherit; }
     span::before {
       content: "";
       flex: 0 0 5px;
@@ -61,8 +62,10 @@ function render(presentation) {
     }
   `);
   shadow.adoptedStyleSheets = [sheet];
-  const status = document.createElement("span");
-  shadow.append(status);
+  const bar = document.createElement("span");
+  const status = document.createElement("b");
+  bar.append(status);
+  shadow.append(bar);
   document.documentElement.append(host);
 
   let timer;
@@ -75,7 +78,7 @@ function render(presentation) {
     if (status.textContent !== label) status.textContent = label;
     if (!host.matches(":popover-open")) host.showPopover();
     clearTimeout(timer);
-    timer = setTimeout(remove, duration);
+    if (duration !== null) timer = setTimeout(remove, duration);
   };
   globalThis[key] = { remove, update };
   update(presentation);
@@ -116,15 +119,24 @@ export class PageActivity {
     }
   }
 
-  async update(tabId, label) {
+  headers(tabId, label) {
+    const update =
+      label === undefined ? this.clear(tabId) : this.update(tabId, label, true);
+    void update.catch((error) =>
+      console.error("CDP Browser MCP: header indicator", error),
+    );
+  }
+
+  async update(tabId, label, pinned = false) {
     const previous = this.pages.get(tabId);
+    if (previous?.pinned && !pinned) return;
     if (label === undefined) {
       if (!previous) return;
       previous.endsAt = performance.now() + POST_ACTION_MS;
       if (previous.renderer) await this.display(tabId, previous);
       return;
     }
-    const current = { label, renderer: previous?.renderer };
+    const current = { label, pinned, renderer: previous?.renderer };
     this.pages.set(tabId, current);
     if (!current.renderer) await this.paint(tabId, current);
     else await this.display(tabId, current);
@@ -143,7 +155,7 @@ export class PageActivity {
     const { contextId, origin } = current.renderer;
     await this.evaluate(tabId, contextId, {
       label: current.label,
-      duration,
+      duration: current.pinned ? null : duration,
       origin,
     });
   }
@@ -190,7 +202,7 @@ export class PageActivity {
       this.pages.delete(tabId);
       return;
     }
-    const current = { label, endsAt };
+    const current = { label, endsAt, pinned: previous.pinned };
     this.pages.set(tabId, current);
     await this.paint(tabId, current);
   }

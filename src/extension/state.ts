@@ -63,7 +63,7 @@ export async function readRelay(directory: string) {
     return identity;
   } catch (error) {
     throw Error(
-      "Extension relay unavailable. Open the Chrome profile with the extension installed, enable it in its popup, and check the native host installation. Then restart this MCP session. No browser was started.",
+      "Extension relay unavailable. Open the Chrome profile with the extension installed, enable it in its popup, and check the native host installation. Then call list_pages again. No browser was started.",
       { cause: error },
     );
   }

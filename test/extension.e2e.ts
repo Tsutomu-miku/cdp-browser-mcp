@@ -46,7 +46,22 @@ await execute(process.execPath, [
   profile,
 ]);
 let loginRequests = 0;
+const received = new Map<string, string | undefined>();
 const site = createServer((request, response) => {
+  if (request.url?.startsWith("/probe/")) {
+    received.set(
+      request.url,
+      request.headers["x-test-lane"] as string | undefined,
+    );
+    response.setHeader("Cache-Control", "no-store");
+    response.setHeader("Access-Control-Allow-Origin", "*");
+    if (request.url === "/probe/redirect")
+      response.writeHead(302, {
+        Location: `http://localhost:${(site.address() as { port: number }).port}/probe/destination`,
+      });
+    response.end("ok");
+    return;
+  }
   if (request.url === "/login") {
     loginRequests++;
     response.setHeader(
@@ -139,7 +154,7 @@ try {
   await popup.getByLabel("Sensitive origins to hide").fill(selectedOrigin);
   await popup.getByRole("button", { name: "Save and enable access" }).click();
   await popup
-    .getByText("Reconnect any open MCP sessions to apply changes.")
+    .getByText("Call list_pages again to refresh open MCP sessions.")
     .waitFor();
   await popup.reload();
   await popup
@@ -271,7 +286,25 @@ try {
     assert.ok(!result.isError, JSON.stringify(result));
     return result;
   };
+  // Inject one genuine CDP error at the debugger boundary. The official
+  // subprocess must be replaced while the native host and both callers live.
+  await worker.evaluate(() => {
+    const api = (globalThis as any).chrome.debugger;
+    const original = api.sendCommand.bind(api);
+    api.sendCommand = async (source: any, method: string, params: any) => {
+      if (method === "Network.enable") {
+        api.sendCommand = original;
+        throw Error("Network.enable timed out. Synthetic initial failure");
+      }
+      return original(source, method, params);
+    };
+  });
   const pages = await call(0, "list_pages");
+  assert.match(
+    await readFile(join(state, "audit.jsonl"), "utf8"),
+    /backend.reset/,
+  );
+  await call(1, "list_pages");
   const text = (pages.content as { text: string }[])
     .map((c) => c.text)
     .join("\n");
@@ -280,7 +313,7 @@ try {
     !text.includes(selectedOrigin),
     "The sensitive origin must be hidden",
   );
-  const pageId = Number(text.match(/(?:^|\n)(\d+):/)?.[1]);
+  let pageId = Number(text.match(/(?:^|\n)(\d+):/)?.[1]);
   assert.ok(Number.isSafeInteger(pageId), text);
   await call(0, "select_page", { pageId, bringToFront: true });
   const snapshot = await call(0, "take_snapshot", { pageId });
@@ -368,11 +401,95 @@ try {
   const sibling = await context.newPage();
   await sibling.goto(base);
   await page.bringToFront();
+  const probe = async (
+    target: typeof page,
+    name: string,
+    expected?: string,
+  ) => {
+    await target.evaluate(async (path) => {
+      await fetch(path, { cache: "no-store" });
+    }, name);
+    const path = new URL(name, base).pathname;
+    assert.ok(received.has(path), path);
+    assert.equal(received.get(path), expected, path);
+  };
+  const setHeaders = async (i: number) =>
+    call(i, "extension_set_headers", {
+      pageId,
+      domains: ["127.0.0.1"],
+      headers: {
+        "x-test-lane": "blue",
+        "x-preview": "true",
+        "x-zone": "test",
+        "x-private-token": "must-not-render",
+      },
+    });
+  await setHeaders(0);
+  await activityBadge.waitFor({ state: "visible", timeout: 2000 });
+  const inspector = await context.newCDPSession(page);
+  const tree = await inspector.send("DOM.getDocument", {
+    depth: -1,
+    pierce: true,
+  });
+  assert.match(
+    JSON.stringify(tree),
+    /Codex \| x-test-lane:blue x-preview:true \+1/,
+  );
+  assert.doesNotMatch(JSON.stringify(tree), /must-not-render/);
+  await inspector.detach();
+  await page.screenshot({ path: "test-results/extension-headers.png" });
+  await probe(page, "/probe/allowed", "blue");
+  await probe(sibling, "/probe/sibling");
+  await probe(page, selectedOrigin + "/probe/external");
+  await probe(page, "/probe/redirect", "blue");
+  assert.ok(received.has("/probe/destination"));
+  assert.equal(received.get("/probe/destination"), undefined);
+  await page.reload();
+  await activityBadge.waitFor({ state: "visible", timeout: 2000 });
+  await probe(page, "/probe/reload", "blue");
+  await assert.rejects(
+    clients[1].callTool({
+      name: "extension_clear_headers",
+      arguments: { pageId },
+    }),
+    /claimed by another/,
+  );
+  await call(0, "extension_clear_headers", { pageId });
+  await activityBadge.waitFor({ state: "detached", timeout: 2000 });
+  await probe(page, "/probe/cleared");
+  await setHeaders(0);
   await call(0, "extension_release_page", { pageId });
+  await probe(page, "/probe/released");
   await call(1, "take_snapshot", { pageId });
+  await setHeaders(1);
   await clients[1].close();
-  await delay(100);
+  await activityBadge.waitFor({ state: "detached", timeout: 2000 });
+  await probe(page, "/probe/disconnected");
   await call(0, "take_snapshot", { pageId });
+  await setHeaders(0);
+  // Kill only the official subprocess belonging to this disposable test host.
+  const { stdout } = await execute("ps", ["-axo", "pid=,ppid=,comm="]);
+  const children = stdout
+    .trim()
+    .split("\n")
+    .map((row) => row.trim().split(/\s+/))
+    .filter(([, parent]) => Number(parent) === initialHost);
+  assert.equal(children.length, 1);
+  // Linux comm is limited to 15 bytes.
+  assert.match(children[0][2], /^(?:.*\/)?(?:chrome-devtools(?:-mcp)?|node)$/);
+  process.kill(Number(children[0][0]), "SIGKILL");
+  await activityBadge.waitFor({ state: "detached", timeout: 5000 });
+  await probe(page, "/probe/child-reset");
+  await assert.rejects(
+    clients[0].callTool({ name: "take_snapshot", arguments: { pageId } }),
+    /list_pages/,
+  );
+  const fresh = await call(0, "list_pages");
+  pageId = Number(
+    (fresh.content as any[])[0].text.match(/(?:^|\n)(\d+):/)?.[1],
+  );
+  await setHeaders(0);
+  await probe(page, "/probe/before-pause", "blue");
   assert.equal(
     JSON.parse(await readFile(join(state, "relay.json"), "utf8")).pid,
     initialHost,
@@ -415,6 +532,7 @@ try {
     .filter({ hasText: "Access paused" })
     .waitFor();
   await interrupted;
+  await probe(page, "/probe/paused");
   await activityBadge.waitFor({ state: "detached", timeout: 2000 });
   for (let i = 0; i < 100; i++) {
     const targets = await worker.evaluate(
@@ -435,11 +553,43 @@ try {
     ).length,
     0,
   );
-  await delay(100);
-  await assert.rejects(
-    clients[0].callTool({ name: "list_pages", arguments: {} }),
-    /not connected|disconnected|session.*invalid/i,
+  // A new native relay must not override Pause. Reuse the same MCP stdio peer.
+  const deadline = Date.now() + 8000;
+  let restarted = false;
+  while (Date.now() < deadline) {
+    try {
+      const discovery = JSON.parse(
+        await readFile(join(state, "relay.json"), "utf8"),
+      );
+      if (discovery.pid !== initialHost) {
+        restarted = true;
+        break;
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    await delay(50);
+  }
+  assert.ok(restarted, "Expected a short native reconnect");
+  const paused = await clients[0].callTool({
+    name: "list_pages",
+    arguments: {},
+  });
+  assert.ok(
+    !JSON.stringify(paused).includes(base),
+    "Pause must keep daily tabs private",
   );
+  await popup.getByRole("button", { name: "Save and enable access" }).click();
+  await popup
+    .getByRole("status")
+    .filter({ hasText: "Access enabled" })
+    .waitFor();
+  await delay(1500);
+  assert.match(
+    JSON.stringify(await call(0, "list_pages")),
+    /Extension synthetic signed-in page/,
+  );
+  await probe(page, "/probe/resumed");
   assert.equal(page.isClosed(), false);
   assert.equal(new URL(page.url()).origin, base);
   assert.equal(
@@ -459,6 +609,10 @@ try {
         officialTools: true,
         concurrentClients: true,
         sharedHost: true,
+        backendRecovery: true,
+        tabHeaders: true,
+        redirectStripped: true,
+        nativeReconnect: true,
         popupConsentAndPause: true,
         pauseInterruptedPendingCommand: true,
         loginWallVerified: true,

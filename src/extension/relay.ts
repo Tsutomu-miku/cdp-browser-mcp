@@ -4,6 +4,7 @@ import { WebSocketServer, WebSocket } from "ws";
 import { z } from "zod";
 import { CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { NativeChannel } from "./native-channel.js";
+import { ExtensionControl } from "./control.js";
 import { ExtensionTools } from "./tools.js";
 import type { Audit } from "./audit.js";
 import { ExtensionActivity } from "./activity.js";
@@ -26,7 +27,8 @@ export async function startRelay(
   activitySupported = false,
 ) {
   const token = randomBytes(32).toString("hex");
-  const cdpToken = randomBytes(32).toString("hex");
+  const control = new ExtensionControl(channel);
+  let cdpToken = randomBytes(32).toString("hex");
   const sockets = new WebSocketServer({
     noServer: true,
     maxPayload: 32 * 1024 * 1024,
@@ -56,6 +58,7 @@ export async function startRelay(
       }
       return;
     }
+    if (control.receive(value)) return;
     const parsed = message.parse(value);
     if (cdp?.readyState === WebSocket.OPEN)
       cdp.send(JSON.stringify(parsed.message));
@@ -82,6 +85,7 @@ export async function startRelay(
         cdp = peer;
         browserAccessed = true;
         const forward = async (bytes: unknown) => {
+          if (peer !== cdp) return;
           const parsed = command.parse(JSON.parse(String(bytes)));
           activity?.observe(parsed);
           try {
@@ -103,16 +107,9 @@ export async function startRelay(
           });
         });
         peer.once("close", () => {
+          if (cdp !== peer) return;
           cdp = undefined;
-          if (!closing) {
-            channel.send({ kind: "reset" });
-            http.emit(
-              "error",
-              Error(
-                "Official CDP disconnected; the extension generation and its page IDs are invalid. Start a new MCP session.",
-              ),
-            );
-          }
+          if (!closing) tools.disconnected();
         });
       } else {
         const client = randomUUID();
@@ -178,9 +175,10 @@ export async function startRelay(
         peer.once("close", () => {
           for (const controller of pending.values())
             controller.abort(Error("MCP client disconnected"));
-          void tools
-            .release(client)
-            .catch((error) => http.emit("error", error));
+          if (!closing)
+            void tools
+              .release(client)
+              .catch((error) => http.emit("error", error));
         });
       }
       peer.on("error", () => {
@@ -200,8 +198,17 @@ export async function startRelay(
     `ws://127.0.0.1:${port}/cdp`,
     cdpToken,
     audit,
-    (error) => http.emit("error", error),
+    (error) => console.error("Extension backend reset failed", error),
     activity,
+    control,
+    async () => {
+      const expired = cdp;
+      cdp = undefined;
+      cdpToken = randomBytes(32).toString("hex");
+      expired?.terminate();
+      await control.send({ kind: "reset" });
+      return cdpToken;
+    },
   );
   return {
     endpoint: `ws://127.0.0.1:${port}/mcp`,
@@ -210,12 +217,16 @@ export async function startRelay(
     async close() {
       closing = true;
       channel.off("message", nativeMessage);
+      control.close();
       for (const peer of sockets.clients) peer.terminate();
-      await tools.close();
-      await new Promise<void>((resolve, reject) =>
-        http.close((error) => (error ? reject(error) : resolve())),
-      );
-      await new Promise<void>((resolve) => sockets.close(() => resolve()));
+      try {
+        await tools.close();
+      } finally {
+        await new Promise<void>((resolve, reject) =>
+          http.close((error) => (error ? reject(error) : resolve())),
+        );
+        await new Promise<void>((resolve) => sockets.close(() => resolve()));
+      }
     },
   };
 }

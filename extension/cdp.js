@@ -19,19 +19,22 @@ const matches = (type, filter = [{}]) => {
 
 /** One official CDP connection owns all flattened sessions; no client IDs cross this boundary. */
 export class ExtensionCdp {
-  constructor(api, emit) {
+  constructor(api, emit, headers) {
     this.api = api;
     this.emit = emit;
-    this.targets = new Targets(api, emit);
+    this.targets = new Targets(api, emit, headers);
   }
   async route({ method, params = {}, sessionId }) {
     if (
       typeof method !== "string" ||
       denied.has(method) ||
-      /^(Browser|Storage|SystemInfo|Extensions)\./.test(method)
+      /^(Browser|Storage|SystemInfo|Extensions|Fetch)\./.test(method)
     )
       throw Error(`Unavailable in daily Chrome extension mode: ${method}`);
-    const state = await this.targets.refresh();
+    const state =
+      !sessionId && method.startsWith("Target.")
+        ? await this.targets.refresh()
+        : await this.targets.state();
     const all = Object.values(state.targets);
     if (method === "Target.getBrowserContexts")
       return { result: { browserContextIds: [] } };
@@ -104,6 +107,7 @@ export class ExtensionCdp {
       await this.targets.save(state);
       return { result: {} };
     }
+    if (!sessionId) throw Error("Missing extension page session");
     const target = all.find(
       (t) =>
         t.pageSession === sessionId ||
@@ -143,10 +147,15 @@ export class ExtensionCdp {
       throw Error(
         "Creating/closing daily tabs is not exposed in extension mode",
       );
-    if (
-      method === "Page.navigate" &&
-      !permitted(params.url, await accessPolicy(this.api))
-    )
+    // A committed navigation can precede the tabs.onUpdated reconciliation.
+    // Recheck just the addressed tab before granting access to its document.
+    const [tab, policy] = await Promise.all([
+      this.api.tabs.get(target.tabId),
+      accessPolicy(this.api),
+    ]);
+    if (tab.discarded || tab.incognito || !permitted(tab.url, policy))
+      throw Error("Tab is no longer approved");
+    if (method === "Page.navigate" && !permitted(params.url, policy))
       throw Error("Navigation origin is not approved in the extension popup");
     const source = { tabId: target.tabId };
     if (sessionId !== target.pageSession)

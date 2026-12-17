@@ -1,5 +1,7 @@
 import { ExtensionCdp } from "./cdp.js";
 import { accessPolicy } from "./access.js";
+import { TabHeaders } from "./headers.js";
+import { control } from "./control.js";
 import { PageActivity } from "./activity.js";
 
 const HOST = "io.github.tsutomu_miku.cdp_browser_mcp";
@@ -12,10 +14,16 @@ let revoking = false;
 const send = (message) => {
   if (port) port.postMessage(message);
 };
-const cdp = new ExtensionCdp(chrome, (message) => {
-  if (!revoking) send({ kind: "cdp", message });
-});
 const activity = new PageActivity(chrome);
+const headers = new TabHeaders(chrome, activity);
+let reconnectDelay = 250;
+const cdp = new ExtensionCdp(
+  chrome,
+  (message) => {
+    if (!revoking) send({ kind: "cdp", message });
+  },
+  headers,
+);
 
 async function report(error) {
   console.error("CDP Browser MCP:", error);
@@ -47,7 +55,11 @@ async function resetChrome() {
     ]);
   } finally {
     clearTimeout(timer);
-    await cdp.targets.reset();
+    try {
+      await headers.reset();
+    } finally {
+      await cdp.targets.reset();
+    }
   }
 }
 
@@ -58,6 +70,7 @@ async function showAccess() {
 }
 
 function revokeAccess(latchPause = false) {
+  void headers.reset().catch(report);
   const revoked = ++epoch;
   revoking = true;
   // The host may have cached data even if detaching a tab fails.
@@ -128,14 +141,30 @@ async function connect() {
       return;
     }
     if (message.kind === "ready" && message.version === 2) {
+      reconnectDelay = 250;
       void schedule(async () => {
         await chrome.storage.local.set({ lastError: "" });
         await showAccess();
       });
       return;
     }
-    if (message.kind === "reset") {
-      void schedule(resetChrome);
+    if (message.kind === "reset" || message.kind === "headers") {
+      if (message.kind === "reset") ++epoch;
+      const requested = epoch;
+      const current = () =>
+        requested === epoch && !revoking && port === connection;
+      void schedule(
+        () =>
+          current() &&
+          control(
+            message,
+            connection,
+            current,
+            cdp.targets,
+            headers,
+            resetChrome,
+          ),
+      );
       return;
     }
     if (message.kind === "activity") {
@@ -173,7 +202,12 @@ async function connect() {
     const reason = chrome.runtime.lastError?.message;
     if (port !== connection) return;
     port = undefined;
+    void headers.reset().catch(report);
     const disconnected = ++epoch;
+    setTimeout(() => {
+      if (!port) void schedule(connect);
+    }, reconnectDelay);
+    reconnectDelay = Math.min(reconnectDelay * 2, 8000);
     void schedule(async () => {
       await resetChrome();
       if (epoch === disconnected) revoking = false;
@@ -190,6 +224,10 @@ async function connect() {
 }
 
 chrome.debugger.onEvent.addListener((source, method, params) => {
+  if (method === "Fetch.requestPaused") {
+    void headers.paused(source, params).catch(report);
+    return;
+  }
   const received = epoch;
   if (revoking || !port) return;
   if (!source.sessionId && method === "Page.domContentEventFired")
@@ -201,6 +239,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     .catch(report);
 });
 chrome.debugger.onDetach.addListener((source, reason) => {
+  headers.detached(source.tabId);
   if (reason === "canceled_by_user") {
     revokeAccess(true);
     return;
@@ -215,14 +254,18 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   });
 });
 chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (!port || revoking) return;
+  headers.changed(tabId, change).catch(report);
   if (
+    change.discarded !== undefined ||
     change.url !== undefined ||
     change.title !== undefined ||
     change.status === "complete"
   )
-    void schedule(() => cdp.targets.refresh());
+    void schedule(() => port && !revoking && cdp.targets.onUpdated());
 });
 chrome.tabs.onRemoved.addListener((tabId) => {
+  headers.detached(tabId);
   void activity.clear(tabId).catch(reportActivity);
   void schedule(async () => {
     const state = await cdp.targets.state();

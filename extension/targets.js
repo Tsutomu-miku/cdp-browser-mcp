@@ -13,8 +13,9 @@ const restrictedTargets = new Set([
 
 /** Chrome debugger targets projected as CDP tab/page targets for Puppeteer. */
 export class Targets {
-  constructor(api, emit) {
+  constructor(api, emit, headers) {
     this.api = api;
+    this.headers = headers;
     this.emit = emit;
   }
   async state() {
@@ -35,17 +36,23 @@ export class Targets {
       canAccessOpener: false,
     };
   }
+  async onUpdated() {
+    const state = await this.state();
+    if (state.discover || state.autoAttach) await this.refresh();
+  }
   async refresh() {
     const state = await this.state();
     const policy = await accessPolicy(this.api);
     const tabs = await this.api.tabs.query({});
     const debugTargets = await this.api.debugger.getTargets();
+    const pages = new Map(
+      debugTargets.filter((d) => d.type === "page").map((d) => [d.tabId, d]),
+    );
     const visible = new Set();
     for (const tab of tabs) {
-      if (tab.incognito || !permitted(tab.url, policy)) continue;
-      const debug = debugTargets.find(
-        (d) => d.tabId === tab.id && d.type === "page",
-      );
+      if (tab.discarded || tab.incognito || !permitted(tab.url, policy))
+        continue;
+      const debug = pages.get(tab.id);
       if (!debug) continue; // A tab can be between documents, without a page target.
       const key = String(tab.id);
       visible.add(key);
@@ -92,14 +99,16 @@ export class Targets {
     try {
       await this.api.debugger.attach({ tabId: target.tabId }, "1.3");
     } catch (error) {
-      if (restrictedTargets.has(error.message)) {
-        await this.remove(state, String(target.tabId), false);
-        await this.save(state);
-        return;
-      }
-      throw Error(
-        `Chrome extension debugger attach failed. Check the extension and managed debugger policy; extension mode does not need Remote Debugging or Allow. Cause: ${error.message}`,
-      );
+      // This debugger attach concerns just this tab. Remove its discovery
+      // record (including the emitted target) and continue with healthy tabs.
+      if (!restrictedTargets.has(error.message))
+        console.warn(
+          "CDP Browser MCP: skipping unavailable tab",
+          target.tabId,
+          error.message,
+        );
+      await this.remove(state, String(target.tabId), false);
+      return this.save(state);
     }
     const epoch = crypto.randomUUID();
     target.tabSession = `tab:${epoch}`;
@@ -115,6 +124,7 @@ export class Targets {
     });
   }
   async detach(target, physical = true) {
+    this.headers?.detached(target.tabId);
     if (physical && target.pageSession)
       await this.api.debugger.detach({ tabId: target.tabId });
     if (target.pageSession)

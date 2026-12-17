@@ -1,3 +1,4 @@
+import { unhealthy } from "./backend.js";
 import { randomUUID } from "node:crypto";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
@@ -46,6 +47,10 @@ export class ExtensionActivity {
         { timeout: 3000, signal },
       );
       if (!result.isError && probe.sessionId) return probe.sessionId;
+      if (result.isError) {
+        const message = JSON.stringify(result.content);
+        if (unhealthy("evaluate_script", message)) throw Error(message);
+      }
       console.error(
         "CDP Browser MCP: could not resolve activity indicator for page",
         pageId,
@@ -68,13 +73,7 @@ export class ExtensionActivity {
     }
   }
 
-  async start(
-    client: Client,
-    pageId: number,
-    label: string,
-    signal: AbortSignal,
-    lifetime: AbortSignal,
-  ) {
+  async session(client: Client, pageId: number, lifetime: AbortSignal) {
     let pending = this.pages.get(pageId);
     if (!pending) {
       pending = this.resolve(client, pageId, lifetime);
@@ -87,12 +86,31 @@ export class ExtensionActivity {
       if (!sessionId && this.pages.get(pageId) === pending)
         this.pages.delete(pageId);
     }
+    lifetime.throwIfAborted();
+    return sessionId;
+  }
+
+  reset() {
+    this.pages.clear();
+    this.probes.clear();
+    this.running.clear();
+  }
+
+  async start(
+    client: Client,
+    pageId: number,
+    label: string,
+    signal: AbortSignal,
+    lifetime: AbortSignal,
+  ) {
+    const sessionId = await this.session(client, pageId, lifetime);
     signal.throwIfAborted();
     if (!sessionId) return undefined;
     const count = this.running.get(sessionId) ?? 0;
     if (count === 0) this.channel.send({ kind: "activity", sessionId, label });
     this.running.set(sessionId, count + 1);
     return () => {
+      if (lifetime.aborted) return;
       const remaining = this.running.get(sessionId)! - 1;
       if (remaining > 0) this.running.set(sessionId, remaining);
       else {
