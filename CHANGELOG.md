@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 (unreleased)
+## 0.5.0
 
 - Recover the daily Chrome extension after failed page initialization, official subprocess loss or native disconnection. Only page discovery can retry once. Skip discarded and unavailable tabs.
 - Add `extension_set_headers` and `extension_clear_headers` with per-page ownership, explicit hostname limits, redirect filtering and a persistent activity indicator. Reload both the extension and the installed companion when upgrading.

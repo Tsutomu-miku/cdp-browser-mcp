@@ -32,7 +32,7 @@ Publisher/contact, stable store signing/extension ID and update workflow, live p
 
 ## Version history
 
-- 0.5.0 (unreleased) adds connection recovery and visible per-tab request settings. Refresh the active indicator screenshot before submission.
+- 0.5.0 adds connection recovery and visible per-tab request settings. Refresh the active indicator screenshot before submission.
 
 | Version | Change                                                         | Status |
 | ------- | -------------------------------------------------------------- | ------ |
