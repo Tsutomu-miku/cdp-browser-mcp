@@ -467,17 +467,23 @@ try {
   await probe(page, "/probe/disconnected");
   await call(0, "take_snapshot", { pageId });
   await setHeaders(0);
-  // Kill only the official subprocess belonging to this disposable test host.
-  const { stdout } = await execute("ps", ["-axo", "pid=,ppid=,comm="]);
-  const children = stdout
-    .trim()
-    .split("\n")
-    .map((row) => row.trim().split(/\s+/))
-    .filter(([, parent]) => Number(parent) === initialHost);
-  assert.equal(children.length, 1);
-  // Linux comm is limited to 15 bytes.
-  assert.match(children[0][2], /^(?:.*\/)?(?:chrome-devtools(?:-mcp)?|node)$/);
-  process.kill(Number(children[0][0]), "SIGKILL");
+  const stopTestBackend = async (hostPid: number) => {
+    // Kill only the official subprocess belonging to this disposable test host.
+    const { stdout } = await execute("ps", ["-axo", "pid=,ppid=,comm="]);
+    const children = stdout
+      .trim()
+      .split("\n")
+      .map((row) => row.trim().split(/\s+/))
+      .filter(([, parent]) => Number(parent) === hostPid);
+    assert.equal(children.length, 1);
+    // Linux comm is limited to 15 bytes.
+    assert.match(
+      children[0][2],
+      /^(?:.*\/)?(?:chrome-devtools(?:-mcp)?|node)$/,
+    );
+    process.kill(Number(children[0][0]), "SIGKILL");
+  };
+  await stopTestBackend(initialHost);
   await activityBadge.waitFor({ state: "detached", timeout: 5000 });
   await probe(page, "/probe/child-reset");
   await assert.rejects(
@@ -611,6 +617,29 @@ try {
   });
   await probe(page, "/probe/after-debugger-detach");
   await activityBadge.waitFor({ state: "detached", timeout: 5500 });
+  // A second debugger (Playwright) still owns this page. Reset must only
+  // release our own session and must allow a fresh backend to take over.
+  const resetCount = async () =>
+    (await readFile(join(state, "audit.jsonl"), "utf8")).split(
+      '"backend.reset"',
+    ).length - 1;
+  const previousResets = await resetCount();
+  const resumedHost = JSON.parse(
+    await readFile(join(state, "relay.json"), "utf8"),
+  ).pid;
+  await stopTestBackend(resumedHost);
+  const resetDeadline = Date.now() + 8000;
+  while ((await resetCount()) === previousResets && Date.now() < resetDeadline)
+    await delay(50);
+  assert.ok(
+    (await resetCount()) > previousResets,
+    "Reset after debugger loss did not finish",
+  );
+  assert.match(
+    JSON.stringify(await call(0, "list_pages")),
+    /Extension synthetic signed-in page/,
+  );
+  await probe(page, "/probe/after-detach-reset");
   assert.equal(page.isClosed(), false);
   assert.equal(new URL(page.url()).origin, base);
   assert.equal(

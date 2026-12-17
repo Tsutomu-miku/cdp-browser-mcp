@@ -1,3 +1,4 @@
+import { detachDebugger, sessionGone } from "./debugger.js";
 import { accessPolicy, permitted } from "./access.js";
 
 // All rules arrive from the validating native host. Interception is limited to
@@ -115,8 +116,10 @@ export class TabHeaders {
       await this.command({ tabId }, "Fetch.disable");
     } catch (error) {
       // If interception cannot be stopped, drop this debugger, never the tab.
-      await this.api.debugger.detach({ tabId });
-      throw error;
+      if (!sessionGone(error, tabId)) {
+        await detachDebugger(this.api, tabId);
+        throw error;
+      }
     }
   }
 

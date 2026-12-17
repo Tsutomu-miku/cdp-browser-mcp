@@ -451,3 +451,17 @@ test("policy or debugger failures on every approved tab are not an empty discove
     4,
   );
 });
+
+test("reset accepts a detached tab even if another debugger still owns the target", async () => {
+  const f = chromeFixture();
+  await f.command({
+    method: "Target.setAutoAttach",
+    params: { autoAttach: true, flatten: true },
+  });
+  f.api.debugger.detach = async () => {
+    throw Error("Debugger is not attached to the tab with id: 1.");
+  };
+  // The same error for a different tab cannot prove cleanup of tab 2.
+  await assert.rejects(f.router.targets.reset(), /Could not detach/);
+  assert.deepEqual(Object.keys(f.session.bridge.targets), ["2"]);
+});

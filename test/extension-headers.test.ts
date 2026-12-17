@@ -184,3 +184,14 @@ test("a renderer that never answers continue cannot leave Fetch enabled", async 
   assert.equal(calls.at(-1).method, "Fetch.disable");
   assert.equal(headers.rules.size, 0);
 });
+
+test("Fetch cleanup succeeds if Chrome already detached that exact debugger", async () => {
+  const { headers, api, calls } = fixture();
+  await headers.set(1, rule, () => true);
+  api.debugger.sendCommand = async () => {
+    throw Error("Debugger is not attached to the tab with id: 1.");
+  };
+  await headers.reset();
+  assert.equal(headers.rules.size, 0);
+  assert.ok(!calls.some((c) => c.method === "detach"));
+});

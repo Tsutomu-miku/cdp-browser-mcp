@@ -1,3 +1,4 @@
+import { detachDebugger } from "./debugger.js";
 import { accessPolicy, permitted } from "./access.js";
 
 // Chrome enumerates tabs that its debugger may still refuse to attach to.
@@ -138,7 +139,7 @@ export class Targets {
   async detach(target, physical = true) {
     this.headers?.detached(target.tabId);
     if (physical && target.pageSession)
-      await this.api.debugger.detach({ tabId: target.tabId });
+      await detachDebugger(this.api, target.tabId);
     if (target.pageSession)
       this.emit({
         method: "Target.detachedFromTarget",
