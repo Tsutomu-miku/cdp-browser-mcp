@@ -99,7 +99,7 @@ export class Backend {
       if (!this.generation) {
         const client = new Client({
           name: "cdp-browser-mcp-extension",
-          version: "0.5.0",
+          version: "0.5.1",
         });
         this.generation = client;
         client.onclose = () => this.disconnected(client);

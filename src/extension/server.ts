@@ -10,7 +10,7 @@ import { RelayClient } from "./client.js";
 export async function serveExtension(directory: string) {
   const relay = new RelayClient(directory);
   const server = new Server(
-    { name: "cdp-browser-mcp-extension", version: "0.5.0" },
+    { name: "cdp-browser-mcp-extension", version: "0.5.1" },
     {
       capabilities: { tools: {} },
       instructions:

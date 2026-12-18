@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1
+
+- Add the Browser Bridge icon to the Chrome toolbar and extension manager. The existing ON/OFF badge, site access settings and permissions are unchanged. [Update and reload the unpacked extension](docs/extension.md) to see the icon.
+
 ## 0.5.0
 
 - Recover the daily Chrome extension after failed page initialization, official subprocess loss or native disconnection. Only page discovery can retry once. Skip discarded and unavailable tabs.
