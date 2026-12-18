@@ -28,10 +28,11 @@ Website content, URLs, screenshots, page activity, network and console data are 
 
 ## Publication prerequisites
 
-Publisher/contact, stable store signing/extension ID and update workflow, live privacy-policy URL, 128×128 icon and 1280×800 or 640×400 screenshots are **not prepared**. Distribution/regions are undecided. The unpacked development package omits icons instead of referencing missing assets. The debugger permission and native companion require reviewer instructions and a security review. Enterprise deployment needs administrator approval.
+The unpacked extension includes the [128×128 Browser Bridge icon](extension/icons/icon-128.png). Publisher/contact, stable store signing/extension ID and update workflow, live privacy-policy URL and 1280×800 or 640×400 screenshots are **not prepared**. Distribution/regions are undecided. The debugger permission and native companion require reviewer instructions and a security review. Enterprise deployment needs administrator approval.
 
 ## Version history
 
+- 0.5.1 adds the Browser Bridge icon to the toolbar and extension manager.
 - 0.5.0 adds connection recovery and visible per-tab request settings. Refresh the active indicator screenshot before submission.
 
 | Version | Change                                                         | Status |

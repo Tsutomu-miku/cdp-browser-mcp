@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="c-bg" x1="0" y1="0" x2="0" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#20232b"/>
+      <stop offset="100%" stop-color="#101218"/>
+    </linearGradient>
+    <linearGradient id="c-bar" x1="46" y1="74" x2="82" y2="74" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="55%" stop-color="#7eb2ff"/>
+      <stop offset="100%" stop-color="#3b72eb"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#c-bg)"/>
+  <rect x="5" y="5" width="118" height="118" rx="27" fill="none" stroke="rgba(255,255,255,0.13)" stroke-width="2"/>
+  <rect x="22" y="26" width="84" height="76" rx="14" fill="rgba(255,255,255,0.04)" stroke="#f4f5f7" stroke-width="7"/>
+  <line x1="25" y1="47" x2="103" y2="47" stroke="rgba(255,255,255,0.24)" stroke-width="5"/>
+  <circle cx="37" cy="36.5" r="3.5" fill="#4ade80"/>
+  <circle cx="49" cy="36.5" r="3.5" fill="#60a5fa"/>
+  <line x1="47" y1="74" x2="81" y2="74" stroke="url(#c-bar)" stroke-width="7.5" stroke-linecap="round"/>
+  <circle cx="46" cy="74" r="8" fill="#ffffff"/>
+  <circle cx="82" cy="74" r="8" fill="#4d84ff"/>
+</svg>
